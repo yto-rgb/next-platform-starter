@@ -55,16 +55,14 @@ const zipKeys = [
     'consigneeZipcode',
     'consignee_zipcode'
 ];
-const sortCodeKeys = ['仕分けコード', '仕分コード', '仕分け', '仕分', '分拣码', '分拣代码', 'sortCode', 'sort_code'];
 const outputHeaders = ['belongTo', 'agencyBelongTo', 'plannedDeliveryMethod', 'deliveryPostalCode', 'flag'];
 const deliveryMethodOptions = [
     { value: '0', label: '0 - 置き配' },
     { value: '1', label: '1 - ポスト投函' },
     { value: '2', label: '2 - 対面配達' }
 ];
-const aColumnSortCodeKey = '__aColumnSortCode';
+const aColumnCarrierCodeKey = '__aColumnCarrierCode';
 const rawColumnValuesKey = '__rawColumnValues';
-const sortCodeFormat = /^\d{2}-[a-z0-9]{2,3}-\d{2}$/i;
 
 const iconPaths = {
     upload: 'M12 16V4m0 0 4 4m-4-4-4 4M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2',
@@ -140,12 +138,12 @@ function isBlank(value) {
     return value === undefined || value === null || String(value).trim() === '';
 }
 
-function normalizeSortCodeValue(value) {
-    return String(value ?? '')
+function getSortCodeSuffix(value) {
+    const text = String(value ?? '')
         .normalize('NFKC')
         .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
-        .trim()
-        .replace(/[\u2010\u2011\u2012\u2013\u2014\u2015\u30fc\uff70\u2212]/g, '-');
+        .trim();
+    return text.match(/\d{2}$/)?.[0] ?? '';
 }
 
 function getCellDisplayValue(cell) {
@@ -163,9 +161,9 @@ function rowHasData(sheet, xlsx, rowIndex, range) {
     return false;
 }
 
-function getAColumnSortCode(sheet, xlsx, rowIndex) {
+function getAColumnCarrierCode(sheet, xlsx, rowIndex) {
     const cellAddress = xlsx.utils.encode_cell({ c: 0, r: rowIndex });
-    return normalizeSortCodeValue(getCellDisplayValue(sheet[cellAddress]));
+    return getSortCodeSuffix(getCellDisplayValue(sheet[cellAddress]));
 }
 
 function getRowDisplayValues(sheet, xlsx, rowIndex, range) {
@@ -189,7 +187,7 @@ function getInvalidAColumnSortCodeRows(sheet, xlsx) {
     for (let rowIndex = range.s.r + 1; rowIndex <= range.e.r; rowIndex += 1) {
         if (!rowHasData(sheet, xlsx, rowIndex, range)) continue;
 
-        if (!sortCodeFormat.test(getAColumnSortCode(sheet, xlsx, rowIndex))) {
+        if (!getAColumnCarrierCode(sheet, xlsx, rowIndex)) {
             invalidRows.push(rowIndex + 1);
         }
     }
@@ -206,7 +204,7 @@ function attachSheetMetadata(rows, sheet, xlsx) {
 
         return {
             ...row,
-            [aColumnSortCodeKey]: getAColumnSortCode(sheet, xlsx, rowIndex),
+            [aColumnCarrierCodeKey]: getAColumnCarrierCode(sheet, xlsx, rowIndex),
             [rawColumnValuesKey]: range ? getRowDisplayValues(sheet, xlsx, rowIndex, range) : []
         };
     });
@@ -257,42 +255,6 @@ function normalizeCarrierCode(value) {
     return String(value ?? '')
         .normalize('NFKC')
         .replace(/[^0-9]/g, '');
-}
-
-function getSortCodePrefix(value, carrierMap) {
-    if (value === undefined || value === null) return '';
-    const text = String(value)
-        .normalize('NFKC')
-        .trim()
-        .replace(/[＿_－‐‑‒–—―−]/g, '-');
-    if (!text) return '';
-
-    const digitGroups = text.match(/\d+/g) || [];
-    if (!digitGroups.length) return '';
-
-    const suffix = digitGroups.join('').slice(-2);
-    return carrierMap[suffix] ? suffix : '';
-}
-
-function getCarrierCodeFromRow(row, carrierMap) {
-    const aColumnCarrierCode = getSortCodePrefix(row[aColumnSortCodeKey], carrierMap);
-    if (aColumnCarrierCode) return aColumnCarrierCode;
-
-    const sortCode = getCell(row, sortCodeKeys);
-    const carrierCode = getSortCodePrefix(sortCode, carrierMap);
-    if (carrierCode) return carrierCode;
-
-    for (const [key, value] of Object.entries(row)) {
-        const normalizedKey = normalizeLookupKey(key);
-        const looksLikeSortCodeColumn = normalizedKey.includes('仕分') || normalizedKey.includes('分拣') || normalizedKey.includes('sort');
-
-        if (looksLikeSortCodeColumn) {
-            const inferredCode = getSortCodePrefix(value, carrierMap);
-            if (inferredCode) return inferredCode;
-        }
-    }
-
-    return '';
 }
 
 function ensureXlsxLoaded(onReady, onError) {
@@ -382,8 +344,8 @@ export default function ExcelConverterWebsite() {
             const zip = getZipFromRow(row);
             if (!zip) return [];
 
-            const carrierCode = useManualCarrier ? manualCarrierCode : getCarrierCodeFromRow(row, carrierMap);
-            const carrierName = carrierMap[carrierCode] || carrierCode || '';
+            const carrierCode = useManualCarrier ? manualCarrierCode : row[aColumnCarrierCodeKey];
+            const carrierName = carrierMap[carrierCode] ?? '';
 
             return validAgents.map((agent) => ({
                 belongTo: carrierName,
@@ -432,7 +394,7 @@ export default function ExcelConverterWebsite() {
             if (invalidAColumnRows.length) {
                 const rowList = invalidAColumnRows.slice(0, 5).join(', ');
                 const totalText = invalidAColumnRows.length > 5 ? `；共 ${invalidAColumnRows.length} 行不符合` : '';
-                throw new Error(`上传数据 A 列格式错误：第 ${rowList} 行必须是 XX-XX-XX 或 XX-XXX-XX，中间段可包含数字或字母，例如 71-11B-21${totalText}。`);
+                throw new Error(`上传数据 A 列格式错误：第 ${rowList} 行必须以两位连续数字结尾，例如 123-11-22${totalText}。`);
             }
 
             const rows = window.XLSX.utils.sheet_to_json(sheet, { defval: '', raw: false });
